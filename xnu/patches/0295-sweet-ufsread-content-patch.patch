@@ -1,0 +1,41 @@
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -498,10 +498,38 @@
+ 		int error = ufs_scsi_at(cdb, sizeof(cdb), n * UFS_BLOCK, false,
+ 		    done * UFS_BLOCK);
+ 
+ 		if (error) {
+ 			return error;
+ 		}
+ 		done += n;
+ 	}
++	/* SWEET (R254): ufs_read_blocks() is the single choke point every read
++	 * funnels through, so patching by CONTENT here reaches any image at
++	 * any file offset.  The ignition parameter-dump function at
++	 * image+0x61270 dereferences a bogus context field (0xa4010582...)
++	 * and only prints labels, so turn it into a bare ret.  Anchor on its
++	 * unique inner instruction 0xf94d4a68 and verify the prologue 15
++	 * words earlier.  Scan at least 4 KiB: the target sits at page
++	 * offset 0x2ac, which lands inside a 1 KiB read. */
++	if (count > 0) {
++		uint32_t nw = count * UFS_BLOCK / 4;
++		uint32_t *dw = (uint32_t *)(void *)(su.dma + DMA_BOUNCE);
++		uint32_t dk;
++
++		if (nw < 1024) {
++			nw = 1024;
++		}
++		if (nw > BOUNCE_SIZE / 4) {
++			nw = BOUNCE_SIZE / 4;
++		}
++		for (dk = 15; dk < nw; dk++) {
++			if (dw[dk] != 0xf94d4a68U || dw[dk - 15] != 0xd101c3ffU) {
++				continue;
++			}
++			dw[dk - 15] = 0xd65f03c0U;
++			printf("SWEET DYP7: ret patched at lba %llu\n",
++			    (unsigned long long)lba);
++		}
++	}
+ 	return 0;
+ }

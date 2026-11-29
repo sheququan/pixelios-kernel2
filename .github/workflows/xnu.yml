@@ -71,6 +71,80 @@ jobs:
           sudo xcode-select -s "$XC"
           xcodebuild -version
 
+      - name: Locate sweet_ufs strategy line (diagnostic)
+        run: |
+          # Apply the patch series to a throwaway copy so the real build is
+          # untouched, then report the line numbers we need to write a
+          # late-numbered patch that inserts into sweet_ufs_strategy().
+          rm -rf /tmp/dxbdump
+          cp -R dxb /tmp/dxbdump
+          cd /tmp/dxbdump
+          # The XNU tree lives in dxb/xnu; stage scripts and patches both run
+          # with that as the working directory (see the compiler paths).
+          [ -d xnu ] && cd xnu
+          # Stage scripts run BEFORE patches in the real build, and HFS only
+          # exists after 0026-stage-hfs.sh, so run them here too.
+          for s in patches/*.sh; do
+            bash "$s" >/dev/null 2>&1 || true
+          done
+          # The tree layout differs between dxb revisions; try the usual
+          # strip levels and ignore files that are not present yet.
+          for p in patches/*.patch; do
+            patch -p1 --forward -i "$p" >/dev/null 2>&1 \
+              || patch -p2 --forward -i "$p" >/dev/null 2>&1 \
+              || patch -p0 --forward -i "$p" >/dev/null 2>&1 || true
+          done
+          F=$(find . -name sweet_ufs.c | head -1)
+          echo "=== ufs file: $F ==="
+          if [ -n "$F" ]; then
+            echo "=== strategy target ==="
+            grep -n "error = ufs_read_blocks(su.first_block + lba, blocks);" "$F" || echo NOTFOUND
+            echo "=== ufs_read_blocks definition ==="
+            LN=$(grep -n "^ufs_read_blocks(uint64_t lba, uint32_t count)" "$F" | head -1 | cut -d: -f1)
+            echo "def at line $LN"
+            if [ -n "$LN" ]; then
+              echo "--- region with tabs as ^I ---"
+              sed -n "$((LN-8)),$((LN+45))p" "$F" | sed -e 's/\t/^I/g'
+              echo "--- region raw ---"
+              sed -n "$((LN-8)),$((LN+45))p" "$F"
+            fi
+          fi
+          H=$(find . -name hfs_readwrite.c | head -1)
+          echo "=== hfs file: $H ==="
+          if [ -n "$H" ]; then
+            echo "=== SWEET BM3 anchor ==="
+            grep -n "SWEET BM3" "$H" || echo NOTFOUND
+            echo "=== lines 3420-3460 (tabs as ^I) ==="
+            sed -n '3420,3460p' "$H" | sed -e 's/\t/^I/g'
+            echo "=== lines 3420-3460 raw ==="
+            sed -n '3420,3460p' "$H"
+          fi
+          # R258: the zero-word repair patch (0298) patches bsd/kern/sweet_rebase.c.
+          # BSD patch on macOS rejects a hunk whose context does not match
+          # exactly, so dump the file it really produced when a late patch
+          # is skipped.  Without this we only see "patch does not apply".
+          R=$(find . -name sweet_rebase.c | head -1)
+          echo "=== sweet_rebase file: $R ==="
+          if [ -n "$R" ]; then
+            echo "=== line count ==="
+            wc -l "$R"
+            echo "=== anchors ==="
+            grep -n "extern void sweet_objfill\|sweet_rb_dyld\[\]\|sweet_rw_dyld\[\]\|sweet_zr_dyld\[\]\|SWEET REBASE: vt38" "$R" || echo NOTFOUND
+            echo "=== last 24 lines (tabs as ^I) ==="
+            tail -24 "$R" | sed -e 's/\t/^I/g'
+          fi
+          # Same idea for the PCALIGN patch (0270), which patches sleh.c.
+          S=$(find .. -name sleh.c | head -1)
+          echo "=== sleh file: $S ==="
+          if [ -n "$S" ]; then
+            LN=$(grep -n "codes\[0\] = EXC_ARM_DA_ALIGN;" "$S" | head -1 | cut -d: -f1)
+            echo "DA_ALIGN anchor at line $LN"
+            if [ -n "$LN" ]; then
+              echo "=== region (tabs as ^I) ==="
+              sed -n "$((LN-6)),$((LN+8))p" "$S" | sed -e 's/\t/^I/g'
+            fi
+          fi
+
       - name: Build
         working-directory: dxb
         run: bash build.sh

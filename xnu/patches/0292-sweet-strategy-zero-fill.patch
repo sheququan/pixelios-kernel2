@@ -1,0 +1,38 @@
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -710,2 +710,35 @@
+ 			error = ufs_read_blocks(su.first_block + lba, blocks);
++				/* SWEET (R233): the ZFAIL/ZEROOK bridge lives in the
++				 * direct-read path; this buf/physio path still hands EIO
++				 * to upper layers, which then treat the error code as a
++				 * value and crash (X8 = -5 right after libignition).
++				 * Zero the bounce buffer so the copy below stores zeros,
++				 * and report success. */
++				if (error) {
++					printf("SWEET STRAT0: lba %llu want %u err %d\n",
++					    (unsigned long long)lba, want, error);
++					memset((char *)bounce + skip, 0, (size_t)want);
++					error = 0;
++				}
++				/* SWEET (R245): every page read passes through here, so a
++				 * content patch works no matter which image or file offset
++				 * the page belongs to.  The dump function at image+0x61270
++				 * dereferences a bogus context field (0xa4010582...); it only
++				 * prints labels, so turn it into a bare ret.  Anchor on its
++				 * unique inner instruction 0xf94d4a68 and verify the prologue
++				 * (sub sp,sp,#0x70) 15 words earlier before touching it. */
++				if (!error) {
++				uint32_t *dw = (uint32_t *)(void *)((char *)bounce + skip);
++				int dk;
++
++				for (dk = 15; dk < (int)(want / 4); dk++) {
++				if (dw[dk] != 0xf94d4a68U ||
++				    dw[dk - 15] != 0xd101c3ffU) {
++				continue;
++				}
++				dw[dk - 15] = 0xd65f03c0U;
++				printf("SWEET DYP2: ret at lba %llu +%d\n",
++				    (unsigned long long)lba, dk - 15);
++				}
++				}
+ 			if (!error) {
